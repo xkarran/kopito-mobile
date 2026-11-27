@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<!--
+  VERSION ACTUAL: v1.0 (27-11-2026)
+  App móvil instalable "Kopito · Diario R" — diario de trading por R-múltiplos.
+  Backend: Google Apps Script con modelo pull/push + acción nueva addTrade/addGasto.
+  Perfil de almacenamiento: 'kopito' (capa TJLS). Secret por defecto: 'ldl'.
+
+  HISTORIAL
+  - v1.0 (27-11-2026): creación. Armazón copiado de tj-mobile (TJLS, PWA, temas,
+    áreas seguras, estilos). Lógica y pantallas nuevas del diario de R
+    (Resumen, Nueva operación, Histórico, Gastos, Configuración). Lecturas por
+    pull (fetch + fallback JSONP); alta de operaciones por addTrade (solo añade);
+    edición/borrado por pull→push con aviso de que sube TODO.
+-->
+<html lang="es">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Kopito R"/>
+<meta name="theme-color" content="#070b10"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<title>Kopito · Diario R</title>
+<link rel="manifest" href="./manifest.json"/>
+<link rel="apple-touch-icon" href="./icon-192.png"/>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
+<style>
+:root{
+  --green:#00e676;--red:#ff3d3d;--yellow:#ffd740;--orange:#ff9800;--purple:#bb86fc;--cyan:#00d4ff;
+  /* Tema por defecto (dark-blue) — lo sobreescribe el JS de temas */
+  --bg:#070b10;--bg2:#0c1219;--bg3:#111c28;--bg4:#172436;
+  --border:#213040;--border2:#2c4158;
+  --text:#e2eaf5;--text2:#96aec8;--text3:#5e7a9a;
+  --accent:#00d4ff;--accent2:#0099bb;
+  --mono:'Space Mono',monospace;--sans:'DM Sans',sans-serif;
+  --r:12px;--safe:env(safe-area-inset-bottom,14px);--top:env(safe-area-inset-top,0px);
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:var(--sans)}
+#app{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg)}
+.topbar{display:flex;align-items:center;gap:10px;padding:12px 16px;padding-top:calc(12px + var(--top));border-bottom:1px solid var(--border);flex-shrink:0}
+.tb-title{font-family:var(--mono);font-size:12px;color:var(--text);letter-spacing:2px;text-transform:uppercase;flex:1;font-weight:700}
+.tb-sub{font-family:var(--mono);font-size:9px;color:var(--text3);letter-spacing:1px}
+.tb-action{font-size:11px;color:var(--accent);font-family:var(--mono);cursor:pointer;padding:7px 11px;border-radius:7px;border:1px solid var(--border2);background:var(--bg3);white-space:nowrap}
+.tb-action:active{background:var(--bg4)}
+.body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.pad{padding:16px}
+.tabview{display:none}
+.tabview.on{display:block}
+
+/* Campos */
+.field{margin-bottom:14px}
+.flabel{font-size:9px;color:var(--text3);letter-spacing:1.5px;text-transform:uppercase;font-family:var(--mono);margin-bottom:6px;display:block}
+.finput,.fselect{width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:9px;color:var(--text);font-size:15px;font-family:var(--sans);padding:12px 13px;outline:none;-webkit-appearance:none;transition:border-color .12s}
+.finput:focus,.fselect:focus{border-color:var(--accent);background:var(--bg4)}
+.fselect{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='7'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23888' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 13px center;padding-right:34px}
+.fselect option{background:var(--bg3)}
+.frow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.hint{font-size:11px;color:var(--text3);margin-top:7px;line-height:1.4}
+.sec-label{font-size:9px;color:var(--accent);letter-spacing:2px;text-transform:uppercase;font-family:var(--mono);margin:22px 0 11px;padding-bottom:6px;border-bottom:1px solid var(--border)}
+.sec-label:first-child{margin-top:4px}
+
+/* Botones */
+.btn{width:100%;padding:13px;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer;border:1px solid var(--border2);background:var(--bg3);color:var(--text);font-family:var(--sans);transition:.12s}
+.btn:active{transform:scale(.98)}
+.btn.accent{background:var(--accent);border-color:var(--accent);color:#000}
+.btn.green{background:var(--green);border-color:var(--green);color:#000}
+.btn.danger{background:rgba(255,61,61,.12);border-color:rgba(255,61,61,.4);color:var(--red)}
+.btn.sm{width:auto;padding:9px 13px;font-size:12px}
+
+/* Tarjetas / tiles */
+.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);padding:15px}
+.bigcard{background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);padding:20px;text-align:center;margin-bottom:12px}
+.big-lbl{font-size:10px;color:var(--text3);letter-spacing:2px;text-transform:uppercase;font-family:var(--mono);margin-bottom:8px}
+.big-val{font-size:40px;font-weight:700;font-family:var(--mono);line-height:1}
+.big-eur{font-size:15px;margin-top:9px;font-family:var(--mono)}
+.pos{color:var(--green)}.neg{color:var(--red)}.neu{color:var(--text)}
+.tiles{display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px;margin-bottom:12px}
+.tile{background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:12px 8px;text-align:center}
+.tile-lbl{font-size:8px;color:var(--text3);letter-spacing:1px;text-transform:uppercase;font-family:var(--mono);margin-bottom:6px;line-height:1.25}
+.tile-val{font-size:18px;font-weight:700;font-family:var(--mono)}
+
+/* Lista cuentas / histórico */
+.row{background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:9px;position:relative;overflow:hidden}
+.row::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--border2)}
+.row.win::before{background:var(--green)}.row.loss::before{background:var(--red)}
+.row-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.row-main{font-size:14px;font-weight:700}
+.row-sub{font-size:11px;color:var(--text3);font-family:var(--mono);margin-top:3px}
+.row-r{font-size:16px;font-weight:700;font-family:var(--mono)}
+.row-eur{font-size:11px;font-family:var(--mono);color:var(--text3);margin-top:2px;text-align:right}
+.tap{cursor:pointer}.tap:active{background:var(--bg3)}
+.empty{text-align:center;color:var(--text3);font-size:13px;padding:30px 10px}
+
+/* Chips psicología */
+.chip-radio{display:flex;flex-wrap:wrap;gap:8px}
+.chip{padding:10px 14px;border-radius:9px;font-size:13px;font-weight:700;cursor:pointer;border:2px solid var(--border2);background:var(--bg3);color:var(--text2);transition:.12s;user-select:none}
+.chip:active{transform:scale(.96)}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#000}
+.stars{display:flex;gap:9px;font-size:30px}
+.star{cursor:pointer;color:var(--text3)}.star.lit{color:var(--yellow)}
+
+/* Avisos */
+.warn{background:rgba(255,61,61,.1);border:1px solid rgba(255,61,61,.35);border-radius:9px;padding:12px 14px;font-size:12px;color:var(--red);line-height:1.45;margin-bottom:12px}
+.note{background:rgba(255,215,64,.08);border:1px solid rgba(255,215,64,.3);border-radius:9px;padding:12px 14px;font-size:12px;color:var(--yellow);line-height:1.45;margin-bottom:12px}
+.ok-note{background:rgba(0,230,118,.08);border:1px solid rgba(0,230,118,.3);border-radius:9px;padding:12px 14px;font-size:12px;color:var(--green);line-height:1.45;margin-bottom:12px}
+
+/* Nav inferior */
+.nav{display:flex;flex-shrink:0;border-top:1px solid var(--border);background:var(--bg2);padding-bottom:var(--safe)}
+.nav-item{flex:1;padding:9px 2px 7px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;color:var(--text3);transition:.12s}
+.nav-item.on{color:var(--accent)}
+.nav-ico{font-size:19px;line-height:1}
+.nav-lbl{font-size:9px;font-family:var(--mono);letter-spacing:.5px}
+
+/* Toast */
+.toast{position:fixed;left:50%;bottom:calc(76px + var(--safe));transform:translateX(-50%) translateY(20px);background:var(--bg4);border:1px solid var(--border2);color:var(--text);padding:11px 18px;border-radius:10px;font-size:13px;opacity:0;pointer-events:none;transition:.25s;z-index:50;max-width:88%;text-align:center}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.toast.ok{border-color:var(--green)}.toast.err{border-color:var(--red)}
+
+/* Modal */
+.modal-ov{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:flex-end;z-index:60}
+.modal-ov.show{display:flex}
+.modal{width:100%;background:var(--bg2);border-top:1px solid var(--border2);border-radius:18px 18px 0 0;padding:18px 16px;padding-bottom:calc(18px + var(--safe));max-height:90%;overflow-y:auto}
+.modal-title{font-size:16px;font-weight:700;margin-bottom:14px}
+.theme-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.spin{display:inline-block;width:13px;height:13px;border:2px solid var(--border2);border-top-color:var(--accent);border-radius:50%;animation:sp 0.7s linear infinite;vertical-align:middle}
+@keyframes sp{to{transform:rotate(360deg)}}
+</style>
+<script>
+// ============================================================
+//  PERFIL de este diario  (copiado del armazón de tj-mobile)
+//  >>> Cambia SOLO esta palabra si clonas este archivo <<<
+//  Cada perfil guarda su URL, su clave y su config por separado.
+// ============================================================
+window.TJ_PERFIL = window.TJ_PERFIL || 'kopito';
+(function(){
+  var RLS; try { RLS = window.localStorage; } catch(e){ RLS = null; }
+  var PFX = 'tjp:' + window.TJ_PERFIL + ':';
+  window.TJLS = {
+    getItem:    function(k){ try { return RLS ? RLS.getItem(PFX + k) : null; } catch(e){ return null; } },
+    setItem:    function(k,v){ try { if(RLS) RLS.setItem(PFX + k, v); } catch(e){} },
+    removeItem: function(k){ try { if(RLS) RLS.removeItem(PFX + k); } catch(e){} }
+  };
+})();
+
+// Aplicar tema guardado cuanto antes (evita parpadeo)
+(function(){
+  var THEME_VARS={
+    'dark-blue':{'--bg':'#070b10','--bg2':'#0c1219','--bg3':'#111c28','--bg4':'#172436','--border':'#213040','--border2':'#2c4158','--text':'#e2eaf5','--text2':'#96aec8','--text3':'#5e7a9a','--accent':'#00d4ff','--accent2':'#0099bb'},
+    'soft-dark':{'--bg':'#111214','--bg2':'#18191d','--bg3':'#202226','--bg4':'#28292f','--border':'#2e3038','--border2':'#3c3e48','--text':'#dde3ee','--text2':'#a0a8bb','--text3':'#696f84','--accent':'#6c8cff','--accent2':'#4a6bdd'},
+    'dark-green':{'--bg':'#080c08','--bg2':'#0e150e','--bg3':'#141e14','--bg4':'#1a261a','--border':'#223022','--border2':'#2e4030','--text':'#d4f0dc','--text2':'#85b890','--text3':'#5a8a64','--accent':'#00e676','--accent2':'#00a152'},
+    'slate':{'--bg':'#1a1f2e','--bg2':'#232944','--bg3':'#2c3256','--bg4':'#363c66','--border':'#343d62','--border2':'#424e7a','--text':'#e0eaf8','--text2':'#96aac4','--text3':'#647a9a','--accent':'#38bdf8','--accent2':'#0ea5e9'},
+    'high-contrast':{'--bg':'#000000','--bg2':'#0d0d0d','--bg3':'#161616','--bg4':'#202020','--border':'#333333','--border2':'#444444','--text':'#f0f0f0','--text2':'#c0c0c0','--text3':'#888888','--accent':'#facc15','--accent2':'#ca9a00'},
+    'light':{'--bg':'#eef2f8','--bg2':'#ffffff','--bg3':'#e4eaf4','--bg4':'#d4ddef','--border':'#c0cede','--border2':'#a8bad0','--text':'#0e1e34','--text2':'#2e4464','--text3':'#5a7494','--accent':'#0055bb','--accent2':'#003d99'}
+  };
+  var tid = TJLS.getItem('kopito_theme') || 'dark-blue';
+  var vars = THEME_VARS[tid] || THEME_VARS['dark-blue'];
+  var root = document.documentElement;
+  Object.keys(vars).forEach(function(k){ root.style.setProperty(k, vars[k]); });
+  var mc = document.querySelector('meta[name="theme-color"]');
+  if(mc) mc.content = vars['--bg'] || '#070b10';
+})();
+</script>
+</head>
+<body>
+<div id="app">
+  <div class="topbar">
+    <div style="flex:1">
+      <div class="tb-title" id="topTitle">Resumen</div>
+      <div class="tb-sub">KOPITO · DIARIO R</div>
+    </div>
+    <div class="tb-action" id="syncBtn" onclick="doPull()">↻ Actualizar</div>
+  </div>
+
+  <div class="body" id="scrollBody">
+    <!-- 1. RESUMEN -->
+    <div class="tabview on" id="tv-resumen"><div class="pad" id="resumenBody"></div></div>
+    <!-- 2. NUEVA OPERACIÓN -->
+    <div class="tabview" id="tv-nueva"><div class="pad" id="nuevaBody"></div></div>
+    <!-- 3. HISTÓRICO -->
+    <div class="tabview" id="tv-historico"><div class="pad" id="historicoBody"></div></div>
+    <!-- 4. GASTOS -->
+    <div class="tabview" id="tv-gastos"><div class="pad" id="gastosBody"></div></div>
+    <!-- 5. CONFIGURACIÓN -->
+    <div class="tabview" id="tv-config"><div class="pad" id="configBody"></div></div>
+  </div>
+
+  <div class="nav" id="nav">
+    <div class="nav-item on" data-tab="resumen" onclick="switchTab('resumen')"><div class="nav-ico">📊</div><div class="nav-lbl">Resumen</div></div>
+    <div class="nav-item" data-tab="nueva" onclick="switchTab('nueva')"><div class="nav-ico">＋</div><div class="nav-lbl">Nueva</div></div>
+    <div class="nav-item" data-tab="historico" onclick="switchTab('historico')"><div class="nav-ico">📋</div><div class="nav-lbl">Histórico</div></div>
+    <div class="nav-item" data-tab="gastos" onclick="switchTab('gastos')"><div class="nav-ico">💸</div><div class="nav-lbl">Gastos</div></div>
+    <div class="nav-item" data-tab="config" onclick="switchTab('config')"><div class="nav-ico">⚙️</div><div class="nav-lbl">Ajustes</div></div>
+  </div>
+</div>
+
+<div class="modal-ov" id="modalOv"><div class="modal" id="modalBox"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ═══════════════════ CONFIG + ESTADO ═══════════════════ */
+let API_URL    = TJLS.getItem('kopito_url') || '';
+let API_SECRET = TJLS.getItem('kopito_secret') || '';   // vacío por defecto: lo escribe el usuario (se guarda por perfil TJLS)
+let CUR_THEME  = TJLS.getItem('kopito_theme') || 'dark-blue';
+
+// Dataset descargado del backend. Se cachea en TJLS para funcionar sin conexión.
+function emptyData(){ return { trades:[], rConfig:[], cuentas:[], psychConfig:[], gastos:[] }; }
+let DATA = loadCache();
+function loadCache(){
+  try{ const raw = TJLS.getItem('kopito_data'); if(raw) return Object.assign(emptyData(), JSON.parse(raw)); }catch(e){}
+  return emptyData();
+}
+function saveCache(){ try{ TJLS.setItem('kopito_data', JSON.stringify(DATA)); }catch(e){} }
+
+let TAB = 'resumen';
+let BACKEND_OK = false;          // true tras un pull/test correcto
+let ADDTRADE_MISSING = false;    // true si el backend rechaza addTrade (no pegado aún)
+
+/* ═══════════════════ UTILIDADES ═══════════════════ */
+function ymd(date){
+  const y=date.getFullYear(), m=String(date.getMonth()+1).padStart(2,'0'), d=String(date.getDate()).padStart(2,'0');
+  return `${y}-${m}-${d}`;
+}
+function todayStr(){ return ymd(new Date()); }
+function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
+function fmtMoney(n){ const v=Number(n||0); return (v<0?'-':'')+'€'+Math.abs(v).toFixed(2); }
+function fmtR(r){ if(r===null||r===undefined) return '—'; const v=Number(r); return (v>=0?'+':'')+v.toFixed(2)+'R'; }
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function toast(msg,type){
+  const t=document.getElementById('toast'); t.innerHTML=msg; t.className='toast show '+(type||'');
+  clearTimeout(t._tm); t._tm=setTimeout(()=>t.classList.remove('show'),2800);
+}
+function cuentaNombre(id){ const c=DATA.cuentas.find(x=>String(x.id)===String(id)); return c?c.nombre:'—'; }
+
+/* ═══════════════════ LÓGICA DE R  (copiada del dashboard) ═══════════════════ */
+// Valor de 1R que aplica a una fecha, según los rangos de R_Config.
+function rValueForDate(dateStr){
+  const list = [...DATA.rConfig].sort((a,b)=> a.fechaInicio<b.fechaInicio?-1:1);
+  let match = null;
+  for(const r of list){
+    if(r.fechaInicio && dateStr < r.fechaInicio) continue;
+    if(r.fechaFin){ if(dateStr <= r.fechaFin) match = r; }
+    else { match = r; } // periodo abierto/activo — el más reciente que aplique gana
+  }
+  return match ? Number(match.valor) : null;
+}
+function tradeR(t){ return (t.r===null||t.r===undefined||t.r==='') ? null : Number(t.r); }
+// Equivalente en € de una operación: R × valor de 1R en su fecha.
+function tradeCash(t){
+  const r = tradeR(t); if(r===null) return null;
+  const rv = rValueForDate(t.fecha);
+  return rv ? r*rv : null;
+}
+
+/* ═══════════════════ ESTADÍSTICAS (por operación) ═══════════════════ */
+// Ordena las operaciones con R por fecha (asc) manteniendo orden estable.
+function tradesWithR(list){
+  return list.map((t,i)=>({t, r:tradeR(t), i})).filter(x=>x.r!==null)
+    .sort((a,b)=> a.t.fecha<b.t.fecha?-1 : a.t.fecha>b.t.fecha?1 : a.i-b.i)
+    .map(x=>x.t);
+}
+function computeStats(list){
+  const ops = tradesWithR(list);
+  const n = ops.length;
+  let pnlR=0, pnlCash=0, wins=0, losses=0, cashCount=0;
+  ops.forEach(t=>{
+    const r=tradeR(t); pnlR+=r;
+    if(r>0) wins++; else if(r<0) losses++;
+    const c=tradeCash(t); if(c!==null){ pnlCash+=c; cashCount++; }
+  });
+  const winrate = n? wins/n*100 : 0;
+  const avgR = n? pnlR/n : 0;
+  // Racha actual: tramo consecutivo del mismo signo que termina en la última op.
+  let cur=0;
+  if(n){
+    const lastSign = Math.sign(tradeR(ops[n-1]));
+    if(lastSign!==0){
+      for(let i=n-1;i>=0;i--){ if(Math.sign(tradeR(ops[i]))===lastSign) cur+= (lastSign>0?1:-1); else break; }
+    }
+  }
+  // Mejor racha ganadora / peor racha perdedora (máximos consecutivos).
+  let run=0, best=0, worst=0;
+  ops.forEach(t=>{
+    const s=Math.sign(tradeR(t));
+    if(s>0){ run = run>0? run+1 : 1; if(run>best) best=run; }
+    else if(s<0){ run = run<0? run-1 : -1; if(run<worst) worst=run; }
+    else run=0;
+  });
+  return { n, pnlR, pnlCash, cashCount, wins, losses, winrate, avgR, cur, best, worst };
+}
+// R y € agrupados por cuenta.
+function statsPorCuenta(list){
+  const out = {};
+  tradesWithR(list).forEach(t=>{
+    const key = String(t.cuenta||'');
+    if(!out[key]) out[key] = { cuenta:key, nombre:cuentaNombre(t.cuenta), r:0, cash:0, n:0, cashCount:0 };
+    out[key].r += tradeR(t); out[key].n++;
+    const c=tradeCash(t); if(c!==null){ out[key].cash+=c; out[key].cashCount++; }
+  });
+  return Object.values(out).sort((a,b)=> b.r-a.r);
+}
+
+/* ═══════════════════ GASTOS (reparto mes a mes, copiado del dashboard) ═══════════════════ */
+function monthsBetween(startStr, endStr){
+  const months=[];
+  if(!startStr) return months;
+  let cur = new Date(startStr.slice(0,4), Number(startStr.slice(5,7))-1, 1);
+  const end = new Date(endStr.slice(0,4), Number(endStr.slice(5,7))-1, 1);
+  while(cur<=end){ months.push(cur.getFullYear()+'-'+String(cur.getMonth()+1).padStart(2,'0')); cur.setMonth(cur.getMonth()+1); }
+  return months;
+}
+function gastosPorMes(){
+  const map={};
+  DATA.gastos.forEach(g=>{
+    if(!g.fechaInicio) return;
+    const endStr = g.fechaFin || todayStr();
+    if(endStr < g.fechaInicio) return;
+    const months = monthsBetween(g.fechaInicio, endStr);
+    const monto = Number(g.monto||0);
+    const perMonth = g.tipo==='recurrente' ? monto : (months.length? monto/months.length : 0);
+    months.forEach(ym=>{ map[ym]=(map[ym]||0)+perMonth; });
+  });
+  return map;
+}
+function gastosTotalHistorico(){
+  const m=gastosPorMes(); return Object.values(m).reduce((a,b)=>a+b,0);
+}
+
+/* ═══════════════════ NAVEGACIÓN ═══════════════════ */
+const TAB_TITLES = { resumen:'Resumen', nueva:'Nueva operación', historico:'Histórico', gastos:'Gastos', config:'Configuración' };
+function switchTab(tab){
+  TAB = tab;
+  document.querySelectorAll('.tabview').forEach(v=>v.classList.remove('on'));
+  document.getElementById('tv-'+tab).classList.add('on');
+  document.querySelectorAll('.nav-item').forEach(n=>n.classList.toggle('on', n.dataset.tab===tab));
+  document.getElementById('topTitle').textContent = TAB_TITLES[tab]||'';
+  document.getElementById('scrollBody').scrollTop = 0;
+  renderTab(tab);
+}
+function renderTab(tab){
+  if(tab==='resumen') renderResumen();
+  else if(tab==='nueva') renderNueva();
+  else if(tab==='historico') renderHistorico();
+  else if(tab==='gastos') renderGastos();
+  else if(tab==='config') renderConfig();
+}
+function renderAll(){ renderTab(TAB); }
+
+/* ═══════════════════ 1 · RESUMEN ═══════════════════ */
+function renderResumen(){
+  const box = document.getElementById('resumenBody');
+  if(!DATA.trades.length){
+    box.innerHTML = `<div class="empty">Aún no hay operaciones.<br>Pulsa <b>↻ Actualizar</b> para descargarlas del backend o añade una en <b>Nueva</b>.</div>`;
+    return;
+  }
+  const s = computeStats(DATA.trades);
+  const active = DATA.rConfig.find(r=>!r.fechaFin);
+  const rSign = s.pnlR>=0?'pos':'neg';
+  const cashSign = s.pnlCash>=0?'pos':'neg';
+  const curTxt = s.cur===0? '—' : (s.cur>0? '🟢 '+s.cur : '🔴 '+Math.abs(s.cur));
+  const cashLine = s.cashCount
+    ? `<div class="big-eur ${cashSign}">≈ ${fmtMoney(s.pnlCash)} <span style="color:var(--text3)">(${s.cashCount}/${s.n} con € )</span></div>`
+    : `<div class="big-eur" style="color:var(--text3)">Sin valor de R definido para estas fechas</div>`;
+
+  let html = `
+    <div class="bigcard">
+      <div class="big-lbl">R total acumulada</div>
+      <div class="big-val ${rSign}">${fmtR(s.pnlR)}</div>
+      ${cashLine}
+    </div>
+    <div class="tiles">
+      <div class="tile"><div class="tile-lbl">Operaciones</div><div class="tile-val">${s.n}</div></div>
+      <div class="tile"><div class="tile-lbl">% Ganadoras</div><div class="tile-val">${s.winrate.toFixed(1)}%</div></div>
+      <div class="tile"><div class="tile-lbl">R media</div><div class="tile-val ${s.avgR>=0?'pos':'neg'}">${fmtR(s.avgR)}</div></div>
+      <div class="tile"><div class="tile-lbl">Racha actual</div><div class="tile-val">${curTxt}</div></div>
+      <div class="tile"><div class="tile-lbl">Mejor racha</div><div class="tile-val pos">${s.best||0}</div></div>
+      <div class="tile"><div class="tile-lbl">Peor racha</div><div class="tile-val neg">${s.worst||0}</div></div>
+    </div>`;
+
+  if(active){
+    html += `<div class="card" style="margin-bottom:12px;text-align:center">
+      <div class="big-lbl">Valor de 1R actual</div>
+      <div style="font-size:24px;font-weight:700;font-family:var(--mono);color:var(--cyan)">${fmtMoney(active.valor)}</div>
+      <div class="hint">Desde ${esc(active.fechaInicio)}</div>
+    </div>`;
+  } else {
+    html += `<div class="note">No hay un periodo de R abierto en R_Config. El equivalente en € puede quedar incompleto.</div>`;
+  }
+
+  const porC = statsPorCuenta(DATA.trades);
+  html += `<div class="sec-label">R por cuenta</div>`;
+  if(!porC.length){ html += `<div class="empty">—</div>`; }
+  else html += porC.map(c=>`
+    <div class="row ${c.r>=0?'win':'loss'}">
+      <div class="row-top">
+        <div>
+          <div class="row-main">${esc(c.nombre)}</div>
+          <div class="row-sub">${c.n} op · ${c.cashCount? '≈ '+fmtMoney(c.cash) : 'sin €'}</div>
+        </div>
+        <div class="row-r ${c.r>=0?'pos':'neg'}">${fmtR(c.r)}</div>
+      </div>
+    </div>`).join('');
+
+  box.innerHTML = html;
+}
+
+/* ═══════════════════ 2 · NUEVA OPERACIÓN ═══════════════════ */
+function renderNueva(){
+  const box = document.getElementById('nuevaBody');
+  let avisos = '';
+  if(!API_URL) avisos += `<div class="note">Configura la URL del backend en <b>Ajustes</b> para poder guardar operaciones.</div>`;
+  if(ADDTRADE_MISSING) avisos += `<div class="warn"><b>Falta instalar la acción <code>addTrade</code> en tu backend.</b><br>Pega el archivo <code>BACKEND_addTrade.gs</code> en tu Apps Script y vuelve a implementar (ver GUIA.md). Hasta entonces no se puede añadir desde el móvil sin pisar tus datos del PC.</div>`;
+
+  const cuentaOpts = DATA.cuentas.length
+    ? DATA.cuentas.map(c=>`<option value="${esc(c.id)}">${esc(c.nombre)}</option>`).join('')
+    : `<option value="">(sin cuentas — pulsa Actualizar)</option>`;
+
+  let html = avisos + `
+    <div class="frow">
+      <div class="field"><label class="flabel">Fecha</label><input class="finput" type="date" id="nFecha" value="${todayStr()}" onchange="updateEurPreview()"/></div>
+      <div class="field"><label class="flabel">Cuenta</label><select class="fselect" id="nCuenta">${cuentaOpts}</select></div>
+    </div>
+    <div class="field">
+      <label class="flabel">R del día</label>
+      <input class="finput" type="number" inputmode="decimal" step="0.01" id="nR" placeholder="Ej: 2.5 o -1" oninput="updateEurPreview()"/>
+      <div class="hint" id="nEurPreview"></div>
+    </div>`;
+
+  // Preguntas de psicología
+  if(DATA.psychConfig.length){
+    [...DATA.psychConfig].sort((a,b)=>(a.orden||0)-(b.orden||0)).forEach(sec=>{
+      html += `<div class="sec-label">${esc(sec.nombre)}</div>`;
+      (sec.preguntas||[]).forEach(q=>{
+        html += `<div class="field"><label class="flabel">${esc(q.texto)}</label>${renderQuestionInput(q,'')}</div>`;
+      });
+    });
+  }
+
+  html += `<button class="btn green" style="margin-top:8px" onclick="guardarNueva()">Guardar operación</button>`;
+  box.innerHTML = html;
+  updateEurPreview();
+}
+function renderQuestionInput(q,val){
+  if(q.tipo==='sino'){
+    const si=q.opSi||'✅ Sí', no=q.opNo||'❌ No';
+    return `<div class="chip-radio">
+        <div class="chip ${val==='si'?'on':''}" onclick="pickChip(this,'si')">${esc(si)}</div>
+        <div class="chip ${val==='no'?'on':''}" onclick="pickChip(this,'no')">${esc(no)}</div>
+      </div><input type="hidden" data-q="${esc(q.id)}" value="${esc(val||'')}"/>`;
+  }
+  if(q.tipo==='seleccion'){
+    return `<div class="chip-radio">${(q.opciones||[]).map(o=>`
+        <div class="chip ${val===o.val?'on':''}" style="${val===o.val?`background:${o.col};border-color:${o.col};color:#06090d`:''}" onclick="pickChip(this,'${esc(o.val)}','${esc(o.col||'')}')">${esc(o.label)}</div>
+      `).join('')}</div><input type="hidden" data-q="${esc(q.id)}" value="${esc(val||'')}"/>`;
+  }
+  if(q.tipo==='puntuacion'){
+    const max=q.max||5; let stars='';
+    for(let i=1;i<=max;i++){ stars+=`<span class="star ${i<=Number(val||0)?'lit':''}" onclick="pickStar(this,${i})">★</span>`; }
+    return `<div class="stars">${stars}</div><input type="hidden" data-q="${esc(q.id)}" value="${esc(val||0)}"/>`;
+  }
+  return `<input class="finput" data-q="${esc(q.id)}" value="${esc(val||'')}"/>`;
+}
+function pickChip(el,val,col){
+  const wrap = el.parentElement;
+  wrap.querySelectorAll('.chip').forEach(c=>{ c.classList.remove('on'); c.style.background=''; c.style.borderColor=''; c.style.color=''; });
+  el.classList.add('on');
+  if(col){ el.style.background=col; el.style.borderColor=col; el.style.color='#06090d'; }
+  wrap.nextElementSibling.value = val;
+}
+function pickStar(el,i){
+  const wrap = el.parentElement;
+  [...wrap.children].forEach((s,idx)=> s.classList.toggle('lit', idx<i));
+  wrap.nextElementSibling.value = i;
+}
+function collectPsico(scopeId){
+  const answers={};
+  document.querySelectorAll('#'+scopeId+' [data-q]').forEach(el=>{ const v=el.value; if(v!=='' && v!=='0' && v!=null) answers[el.dataset.q]=v; });
+  return answers;
+}
+function updateEurPreview(){
+  const f=document.getElementById('nFecha'), rEl=document.getElementById('nR'), box=document.getElementById('nEurPreview');
+  if(!f||!rEl||!box) return;
+  const rv = rValueForDate(f.value);
+  const r = Number(rEl.value||0);
+  if(!rv){ box.innerHTML='No hay valor de 1R definido para esta fecha (añádelo en el dashboard del PC, hoja R_Config).'; box.style.color='var(--red)'; return; }
+  const cash = r*rv;
+  box.style.color='var(--text3)';
+  box.innerHTML = `1R = ${fmtMoney(rv)} → equivale a <b style="color:${cash>=0?'var(--green)':'var(--red)'}">${fmtMoney(cash)}</b>`;
+}
+async function guardarNueva(){
+  if(!API_URL){ toast('Configura la URL del backend en Ajustes','err'); switchTab('config'); return; }
+  const fecha=document.getElementById('nFecha').value;
+  const cuenta=document.getElementById('nCuenta').value;
+  const rRaw=document.getElementById('nR').value;
+  if(!fecha){ toast('Falta la fecha','err'); return; }
+  if(!cuenta){ toast('Selecciona una cuenta','err'); return; }
+  if(rRaw===''){ toast('Introduce la R del día','err'); return; }
+  const trade = { id:uid(), fecha, cuenta, r:Number(rRaw), psico:collectPsico('nuevaBody') };
+
+  const btn = event && event.target; if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span> Guardando…'; }
+  try{
+    const res = await apiAddTrade(trade);
+    if(res && res.ok){
+      // Reflejar localmente sin esperar otro pull
+      DATA.trades.push(trade); saveCache();
+      ADDTRADE_MISSING=false;
+      toast('Operación añadida ✅','ok');
+      switchTab('resumen');
+      doPull(true); // refrescar en segundo plano
+    } else if(res && res.addTradeMissing){
+      ADDTRADE_MISSING=true; renderNueva();
+      toast('El backend no conoce addTrade','err');
+    } else {
+      toast('No se pudo guardar: '+((res&&res.error)||'error'),'err');
+    }
+  }catch(e){ toast('Error de red: '+e.message,'err'); }
+  finally{ if(btn){ btn.disabled=false; btn.innerHTML='Guardar operación'; } }
+}
+
+/* ═══════════════════ 3 · HISTÓRICO ═══════════════════ */
+function renderHistorico(){
+  const box=document.getElementById('historicoBody');
+  const ops = [...DATA.trades].filter(t=>tradeR(t)!==null)
+    .sort((a,b)=> a.fecha<b.fecha?1 : a.fecha>b.fecha?-1 : 0);
+  if(!ops.length){ box.innerHTML = `<div class="empty">No hay operaciones. Pulsa <b>↻ Actualizar</b>.</div>`; return; }
+  box.innerHTML = ops.map(t=>{
+    const r=tradeR(t), cash=tradeCash(t);
+    const psy = t.psico && Object.keys(t.psico).length ? ' · 🧠' : '';
+    return `<div class="row ${r>=0?'win':'loss'} tap" onclick="openEdit('${esc(t.id)}')">
+      <div class="row-top">
+        <div>
+          <div class="row-main">${esc(cuentaNombre(t.cuenta))}</div>
+          <div class="row-sub">${esc(t.fecha)}${psy}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="row-r ${r>=0?'pos':'neg'}">${fmtR(r)}</div>
+          <div class="row-eur">${cash!==null?fmtMoney(cash):'—'}</div>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+function openEdit(id){
+  const t = DATA.trades.find(x=>String(x.id)===String(id)); if(!t) return;
+  const cuentaOpts = DATA.cuentas.map(c=>`<option value="${esc(c.id)}" ${String(c.id)===String(t.cuenta)?'selected':''}>${esc(c.nombre)}</option>`).join('');
+  openModal(`
+    <div class="modal-title">Editar operación</div>
+    <div class="note">Editar o borrar afecta <b>solo a esta fila</b> en el backend (acciones de una sola fila). No reescribe el resto del diario.</div>
+    <div class="frow">
+      <div class="field"><label class="flabel">Fecha</label><input class="finput" type="date" id="eFecha" value="${esc(t.fecha)}"/></div>
+      <div class="field"><label class="flabel">Cuenta</label><select class="fselect" id="eCuenta">${cuentaOpts}</select></div>
+    </div>
+    <div class="field"><label class="flabel">R del día</label><input class="finput" type="number" inputmode="decimal" step="0.01" id="eR" value="${esc(t.r)}"/></div>
+    <button class="btn accent" style="margin-bottom:9px" onclick="saveEdit('${esc(id)}')">Guardar cambios</button>
+    <button class="btn danger" style="margin-bottom:9px" onclick="removeTrade('${esc(id)}')">Eliminar operación</button>
+    <button class="btn" onclick="closeModal()">Cancelar</button>
+  `);
+}
+async function saveEdit(id){
+  const t = DATA.trades.find(x=>String(x.id)===String(id)); if(!t) return;
+  const fecha=document.getElementById('eFecha').value;
+  const cuenta=document.getElementById('eCuenta').value;
+  const rRaw=document.getElementById('eR').value;
+  if(!fecha||!cuenta||rRaw===''){ toast('Completa fecha, cuenta y R','err'); return; }
+  const upd = Object.assign({}, t, { fecha, cuenta, r:Number(rRaw) });
+  toast('<span class="spin"></span> Guardando…');
+  try{
+    const res = await apiUpdateTrade(upd);
+    if(res && res.ok){
+      Object.assign(t, upd); saveCache(); closeModal(); toast('Cambios guardados ✅','ok'); renderAll();
+    } else if(res && res.actionMissing){
+      closeModal(); ADDTRADE_MISSING=true; toast('El backend no conoce updateTrade (pega BACKEND_addTrade.gs)','err');
+    } else { toast('No se pudo editar: '+((res&&res.error)||'error'),'err'); }
+  }catch(e){ toast('Error de red: '+e.message,'err'); }
+}
+async function removeTrade(id){
+  if(!confirm('¿Eliminar esta operación del backend?')) return;
+  toast('<span class="spin"></span> Eliminando…');
+  try{
+    const res = await apiDeleteTrade(id);
+    if(res && res.ok){
+      DATA.trades = DATA.trades.filter(x=>String(x.id)!==String(id)); saveCache(); closeModal(); toast('Operación eliminada ✅','ok'); renderAll();
+    } else if(res && res.actionMissing){
+      closeModal(); ADDTRADE_MISSING=true; toast('El backend no conoce deleteTrade (pega BACKEND_addTrade.gs)','err');
+    } else { toast('No se pudo eliminar: '+((res&&res.error)||'error'),'err'); }
+  }catch(e){ toast('Error de red: '+e.message,'err'); }
+}
+
+/* ═══════════════════ 4 · GASTOS ═══════════════════ */
+function renderGastos(){
+  const box=document.getElementById('gastosBody');
+  let html = `<button class="btn accent" style="margin-bottom:14px" onclick="openNuevoGasto()">＋ Añadir gasto</button>`;
+  const totalMes = (()=>{ const m=gastosPorMes(); const ym=todayStr().slice(0,7); return m[ym]||0; })();
+  html += `<div class="card" style="margin-bottom:14px;text-align:center">
+     <div class="big-lbl">Gasto de este mes</div>
+     <div style="font-size:24px;font-weight:700;font-family:var(--mono)" class="neg">${fmtMoney(totalMes)}</div>
+     <div class="hint">Total histórico repartido: ${fmtMoney(gastosTotalHistorico())}</div>
+   </div>`;
+  if(!DATA.gastos.length){ html += `<div class="empty">No hay gastos registrados.</div>`; }
+  else{
+    const gs = [...DATA.gastos].sort((a,b)=>(b.fechaInicio||'').localeCompare(a.fechaInicio||''));
+    html += gs.map(g=>{
+      const activo = g.tipo==='recurrente' && !g.fechaFin;
+      const tipoTxt = g.tipo==='recurrente' ? (activo?'Mensual · activo':'Mensual') : 'Periodo';
+      return `<div class="row tap" onclick="openEditGasto('${esc(g.id)}')">
+        <div class="row-top">
+          <div>
+            <div class="row-main">${esc(g.concepto||'(sin concepto)')}</div>
+            <div class="row-sub">${tipoTxt} · ${esc(g.fechaInicio||'—')}${g.fechaFin?' → '+esc(g.fechaFin):''}</div>
+          </div>
+          <div class="row-r neg">${fmtMoney(g.monto)}${g.tipo==='recurrente'?'<span style="font-size:10px;color:var(--text3)">/mes</span>':''}</div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  box.innerHTML = html;
+}
+function openNuevoGasto(){
+  if(!API_URL){ toast('Configura el backend en Ajustes','err'); switchTab('config'); return; }
+  openModal(`
+    <div class="modal-title">Nuevo gasto</div>
+    ${ADDTRADE_MISSING?'<div class="warn">Recuerda: para añadir gastos desde el móvil sin pisar datos también hace falta la acción <code>addGasto</code> del backend (está en BACKEND_addTrade.gs).</div>':''}
+    <div class="field"><label class="flabel">Concepto</label><input class="finput" id="gConcepto" placeholder="Ej: Datos, comisiones…"/></div>
+    <div class="field"><label class="flabel">Tipo</label>
+      <select class="fselect" id="gTipo">
+        <option value="recurrente">Mensual recurrente</option>
+        <option value="periodo">Periodo / único</option>
+      </select></div>
+    <div class="field"><label class="flabel">Importe (€)</label><input class="finput" type="number" inputmode="decimal" step="0.01" id="gMonto" placeholder="Ej: 120"/></div>
+    <div class="frow">
+      <div class="field"><label class="flabel">Fecha inicio</label><input class="finput" type="date" id="gInicio" value="${todayStr()}"/></div>
+      <div class="field"><label class="flabel">Fecha fin (opc.)</label><input class="finput" type="date" id="gFin"/></div>
+    </div>
+    <button class="btn green" style="margin-bottom:9px" onclick="guardarGasto()">Añadir gasto</button>
+    <button class="btn" onclick="closeModal()">Cancelar</button>
+  `);
+}
+async function guardarGasto(){
+  const concepto=document.getElementById('gConcepto').value.trim();
+  const tipo=document.getElementById('gTipo').value;
+  const monto=document.getElementById('gMonto').value;
+  const fechaInicio=document.getElementById('gInicio').value;
+  const fechaFin=document.getElementById('gFin').value||null;
+  if(monto===''||!fechaInicio){ toast('Completa importe y fecha de inicio','err'); return; }
+  if(tipo==='periodo' && !fechaFin){ toast('Un gasto por periodo necesita fecha fin','err'); return; }
+  const gasto = { id:uid(), concepto, tipo, monto:Number(monto), fechaInicio, fechaFin };
+  const btn = event && event.target; if(btn){ btn.disabled=true; btn.innerHTML='<span class="spin"></span> Guardando…'; }
+  try{
+    const res = await apiAddGasto(gasto);
+    if(res && res.ok){
+      DATA.gastos.push(gasto); saveCache(); closeModal(); renderGastos();
+      toast('Gasto añadido ✅','ok'); doPull(true);
+    } else if(res && res.addGastoMissing){
+      toast('El backend no conoce addGasto (pega BACKEND_addTrade.gs)','err');
+    } else { toast('No se pudo guardar: '+((res&&res.error)||'error'),'err'); }
+  }catch(e){ toast('Error de red: '+e.message,'err'); }
+  finally{ if(btn){ btn.disabled=false; btn.innerHTML='Añadir gasto'; } }
+}
+function openEditGasto(id){
+  const g=DATA.gastos.find(x=>String(x.id)===String(id)); if(!g) return;
+  openModal(`
+    <div class="modal-title">Editar gasto</div>
+    <div class="note">Editar o borrar afecta <b>solo a esta fila</b> en el backend.</div>
+    <div class="field"><label class="flabel">Concepto</label><input class="finput" id="egConcepto" value="${esc(g.concepto)}"/></div>
+    <div class="field"><label class="flabel">Importe (€)</label><input class="finput" type="number" inputmode="decimal" step="0.01" id="egMonto" value="${esc(g.monto)}"/></div>
+    <button class="btn accent" style="margin-bottom:9px" onclick="saveGasto('${esc(id)}')">Guardar</button>
+    <button class="btn danger" style="margin-bottom:9px" onclick="removeGasto('${esc(id)}')">Eliminar</button>
+    <button class="btn" onclick="closeModal()">Cancelar</button>
+  `);
+}
+async function saveGasto(id){
+  const g=DATA.gastos.find(x=>String(x.id)===String(id)); if(!g) return;
+  const concepto=document.getElementById('egConcepto').value.trim();
+  const monto=document.getElementById('egMonto').value;
+  if(monto===''){ toast('Falta el importe','err'); return; }
+  const upd = Object.assign({}, g, { concepto, monto:Number(monto) });
+  toast('<span class="spin"></span> Guardando…');
+  try{
+    const res = await apiUpdateGasto(upd);
+    if(res && res.ok){ Object.assign(g, upd); saveCache(); closeModal(); toast('Gasto actualizado ✅','ok'); renderGastos(); }
+    else if(res && res.actionMissing){ closeModal(); toast('El backend no conoce updateGasto (pega BACKEND_addTrade.gs)','err'); }
+    else { toast('No se pudo editar: '+((res&&res.error)||'error'),'err'); }
+  }catch(e){ toast('Error de red: '+e.message,'err'); }
+}
+async function removeGasto(id){
+  if(!confirm('¿Eliminar este gasto del backend?')) return;
+  toast('<span class="spin"></span> Eliminando…');
+  try{
+    const res = await apiDeleteGasto(id);
+    if(res && res.ok){ DATA.gastos = DATA.gastos.filter(x=>String(x.id)!==String(id)); saveCache(); closeModal(); toast('Gasto eliminado ✅','ok'); renderGastos(); }
+    else if(res && res.actionMissing){ closeModal(); toast('El backend no conoce deleteGasto (pega BACKEND_addTrade.gs)','err'); }
+    else { toast('No se pudo eliminar: '+((res&&res.error)||'error'),'err'); }
+  }catch(e){ toast('Error de red: '+e.message,'err'); }
+}
+
+/* ═══════════════════ 5 · CONFIGURACIÓN ═══════════════════ */
+function renderConfig(){
+  const box=document.getElementById('configBody');
+  const estado = BACKEND_OK
+    ? `<div class="ok-note">Conexión verificada. ${DATA.trades.length} operaciones · ${DATA.cuentas.length} cuentas · ${DATA.rConfig.length} periodos de R.</div>`
+    : (API_URL? `<div class="note">Aún sin verificar. Pulsa "Probar conexión".</div>` : `<div class="note">Introduce la URL /exec de tu Apps Script.</div>`);
+  box.innerHTML = `
+    ${estado}
+    <div class="field"><label class="flabel">URL del backend (Apps Script /exec)</label>
+      <input class="finput" type="url" id="cfgUrl" value="${esc(API_URL)}" placeholder="https://script.google.com/macros/s/.../exec" style="font-size:12px"/></div>
+    <div class="field"><label class="flabel">Secret (?secret=) — el tuyo, el mismo del backend</label>
+      <input class="finput" id="cfgSecret" value="${esc(API_SECRET)}" placeholder="tu token secreto" autocomplete="off"/></div>
+    <button class="btn accent" style="margin-bottom:9px" onclick="saveConfig()">Guardar conexión</button>
+    <button class="btn" style="margin-bottom:9px" onclick="doTest()">Probar conexión (action=test)</button>
+    <button class="btn" onclick="doPull()">↻ Actualizar datos (pull)</button>
+    <div class="hint" id="cfgStatus"></div>
+
+    <div class="sec-label">Tema</div>
+    <div class="theme-grid" id="themeGrid"></div>
+
+    <div class="sec-label">Cómo conecta</div>
+    <div class="hint" style="line-height:1.55">
+      Las <b>lecturas</b> usan <code>action=pull</code> (fetch con fallback JSONP).<br>
+      <b>Añadir / editar / borrar</b> usan acciones de <b>una sola fila</b>: <code>addTrade</code>, <code>updateTrade</code>, <code>deleteTrade</code> (y <code>addGasto</code>/<code>updateGasto</code>/<code>deleteGasto</code>).<br>
+      El móvil <b>NUNCA</b> hace push de todo el diario, así que no puede borrar los datos del PC.<br>
+      Para habilitarlas, pega <code>BACKEND_addTrade.gs</code> en tu Apps Script y vuelve a implementar (ver <code>GUIA.md</code>).
+    </div>
+    <div style="height:30px"></div>`;
+  renderThemeGrid();
+}
+function saveConfig(){
+  API_URL = document.getElementById('cfgUrl').value.trim();
+  API_SECRET = document.getElementById('cfgSecret').value.trim();
+  if(!API_SECRET){ toast('Escribe tu secret (el mismo del backend)','err'); return; }
+  TJLS.setItem('kopito_url', API_URL);
+  TJLS.setItem('kopito_secret', API_SECRET);
+  toast('Conexión guardada','ok');
+  doTest();
+}
+const THEMES = [
+  {id:'dark-blue',name:'Azul noche',sw:['#070b10','#111c28','#00d4ff']},
+  {id:'soft-dark',name:'Gris suave',sw:['#111214','#202226','#6c8cff']},
+  {id:'dark-green',name:'Terminal verde',sw:['#080c08','#141e14','#00e676']},
+  {id:'slate',name:'Pizarra',sw:['#1a1f2e','#2c3256','#38bdf8']},
+  {id:'high-contrast',name:'Alto contraste',sw:['#000000','#161616','#facc15']},
+  {id:'light',name:'Claro',sw:['#eef2f8','#ffffff','#0055bb']}
+];
+const THEME_VARS2={
+  'dark-blue':{'--bg':'#070b10','--bg2':'#0c1219','--bg3':'#111c28','--bg4':'#172436','--border':'#213040','--border2':'#2c4158','--text':'#e2eaf5','--text2':'#96aec8','--text3':'#5e7a9a','--accent':'#00d4ff','--accent2':'#0099bb'},
+  'soft-dark':{'--bg':'#111214','--bg2':'#18191d','--bg3':'#202226','--bg4':'#28292f','--border':'#2e3038','--border2':'#3c3e48','--text':'#dde3ee','--text2':'#a0a8bb','--text3':'#696f84','--accent':'#6c8cff','--accent2':'#4a6bdd'},
+  'dark-green':{'--bg':'#080c08','--bg2':'#0e150e','--bg3':'#141e14','--bg4':'#1a261a','--border':'#223022','--border2':'#2e4030','--text':'#d4f0dc','--text2':'#85b890','--text3':'#5a8a64','--accent':'#00e676','--accent2':'#00a152'},
+  'slate':{'--bg':'#1a1f2e','--bg2':'#232944','--bg3':'#2c3256','--bg4':'#363c66','--border':'#343d62','--border2':'#424e7a','--text':'#e0eaf8','--text2':'#96aac4','--text3':'#647a9a','--accent':'#38bdf8','--accent2':'#0ea5e9'},
+  'high-contrast':{'--bg':'#000000','--bg2':'#0d0d0d','--bg3':'#161616','--bg4':'#202020','--border':'#333333','--border2':'#444444','--text':'#f0f0f0','--text2':'#c0c0c0','--text3':'#888888','--accent':'#facc15','--accent2':'#ca9a00'},
+  'light':{'--bg':'#eef2f8','--bg2':'#ffffff','--bg3':'#e4eaf4','--bg4':'#d4ddef','--border':'#c0cede','--border2':'#a8bad0','--text':'#0e1e34','--text2':'#2e4464','--text3':'#5a7494','--accent':'#0055bb','--accent2':'#003d99'}
+};
+function applyTheme(id){
+  const vars=THEME_VARS2[id]; if(!vars) return;
+  CUR_THEME=id; TJLS.setItem('kopito_theme', id);
+  const root=document.documentElement;
+  Object.keys(vars).forEach(k=>root.style.setProperty(k,vars[k]));
+  const mc=document.querySelector('meta[name="theme-color"]'); if(mc) mc.content=vars['--bg'];
+  renderThemeGrid();
+}
+function renderThemeGrid(){
+  const el=document.getElementById('themeGrid'); if(!el) return;
+  el.innerHTML = THEMES.map(t=>{
+    const on = t.id===CUR_THEME;
+    const sw = t.sw.map(c=>`<div style="flex:1;background:${c}"></div>`).join('');
+    return `<div onclick="applyTheme('${t.id}')" style="cursor:pointer;padding:10px;border-radius:10px;border:${on?'2px solid var(--accent)':'1px solid var(--border2)'};background:var(--bg3)">
+      <div style="display:flex;height:26px;border-radius:6px;overflow:hidden;margin-bottom:6px">${sw}</div>
+      <div style="font-size:11px;font-family:var(--mono);text-align:center;color:${on?'var(--accent)':'var(--text2)'}">${on?'✓ ':''}${t.name}</div>
+    </div>`;
+  }).join('');
+}
+function cfgStatus(txt,color){ const el=document.getElementById('cfgStatus'); if(el){ el.innerHTML=txt; el.style.color=color||'var(--text3)'; } }
+
+/* ═══════════════════ MODAL ═══════════════════ */
+function openModal(html){ document.getElementById('modalBox').innerHTML=html; document.getElementById('modalOv').classList.add('show'); }
+function closeModal(){ document.getElementById('modalOv').classList.remove('show'); }
+document.getElementById('modalOv').addEventListener('click',e=>{ if(e.target.id==='modalOv') closeModal(); });
+
+/* ═══════════════════ RED: fetch GET + JSONP (copiado de tj-mobile) ═══════════════════ */
+function safeParseJSON(t){ try{ return JSON.parse(t); }catch(e){ return null; } }
+async function fetchGET(url, params){
+  const qs=Object.entries(params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join('&');
+  const full=url+'?'+qs;
+  // Intento 1: fetch
+  for(const mode of ['cors', null]){
+    try{
+      const res=await fetch(full, mode?{mode}:{});
+      const text=await res.text();
+      const t=text.trim();
+      if(t.startsWith('{')){ const o=safeParseJSON(t); if(o) return o; }
+    }catch(_){}
+  }
+  // Intento 2: JSONP (&callback=)
+  return new Promise((resolve,reject)=>{
+    const cb='kopcb_'+Date.now();
+    const el=document.createElement('script');
+    const timeout=setTimeout(()=>{ try{delete window[cb];}catch(e){} el.remove(); reject(new Error('Timeout')); },9000);
+    window[cb]=(data)=>{ clearTimeout(timeout); try{delete window[cb];}catch(e){} el.remove(); resolve(data); };
+    el.src=full+'&callback='+cb;
+    el.onerror=()=>{ clearTimeout(timeout); try{delete window[cb];}catch(e){} el.remove(); reject(new Error('Error de red')); };
+    document.body.appendChild(el);
+  });
+}
+// POST con text/plain (evita preflight CORS en Apps Script) + fallback form-encoded.
+async function postBody(url, obj){
+  const body = JSON.stringify(obj);
+  try{
+    const res = await fetch(url, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body });
+    const text = await res.text();
+    if(text.trim().startsWith('{')) return JSON.parse(text);
+  }catch(_){}
+  try{
+    const res = await fetch(url, { method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'payload='+encodeURIComponent(body) });
+    const text = await res.text();
+    if(text.trim().startsWith('{')) return JSON.parse(text);
+  }catch(e){ throw new Error(e.message); }
+  throw new Error('respuesta no válida del backend');
+}
+
+/* ═══════════════════ ACCIONES DE API ═══════════════════ */
+async function apiTest(){ return fetchGET(API_URL, {action:'test', secret:API_SECRET, t:Date.now()}); }
+async function apiPull(){ return fetchGET(API_URL, {action:'pull', secret:API_SECRET, t:Date.now()}); }
+// ¿El backend respondió "acción desconocida"? → falta pegar BACKEND_addTrade.gs
+function isMissingAction(res){ return res && res.ok===false && /desconocid|unknown|no.*reconoc|invalid.*acci/i.test(res.error||''); }
+// Todas estas acciones afectan a UNA sola fila (NUNCA se usa push-all desde el móvil).
+async function apiAction(action, data, flag){
+  const res = await postBody(API_URL, {action, secret:API_SECRET, data});
+  if(isMissingAction(res)){ const o={actionMissing:true, error:res.error}; if(flag) o[flag]=true; return o; }
+  return res;
+}
+async function apiAddTrade(trade){ return apiAction('addTrade', trade, 'addTradeMissing'); }
+async function apiUpdateTrade(trade){ return apiAction('updateTrade', trade); }
+async function apiDeleteTrade(id){ return apiAction('deleteTrade', {id}); }
+async function apiAddGasto(gasto){ return apiAction('addGasto', gasto, 'addGastoMissing'); }
+async function apiUpdateGasto(gasto){ return apiAction('updateGasto', gasto); }
+async function apiDeleteGasto(id){ return apiAction('deleteGasto', {id}); }
+
+// Normaliza el dataset que llega del backend (psico a objeto, fechas a 'YYYY-MM-DD').
+function normFecha(v){ if(v==null||v==='') return v; const m=String(v).match(/^(\d{4}-\d{2}-\d{2})/); return m?m[1]:String(v); }
+function normData(d){
+  d = d || {};
+  const trades = (d.trades||[]).map(t=>{
+    let psico = t.psico;
+    if(typeof psico==='string'){ try{ psico = psico? JSON.parse(psico):{}; }catch(e){ psico={}; } }
+    return Object.assign({}, t, { fecha:normFecha(t.fecha), psico: psico||{} });
+  });
+  const fixDates = arr => (arr||[]).map(x=>Object.assign({}, x, {fechaInicio:normFecha(x.fechaInicio), fechaFin: x.fechaFin? normFecha(x.fechaFin):x.fechaFin}));
+  return {
+    trades,
+    rConfig: fixDates(d.rConfig),
+    cuentas: d.cuentas||[],
+    psychConfig: d.psychConfig||[],
+    gastos: fixDates(d.gastos)
+  };
+}
+
+async function doPull(silent){
+  if(!API_URL){ if(!silent){ toast('Configura la URL del backend en Ajustes','err'); switchTab('config'); } return; }
+  const btn=document.getElementById('syncBtn'); const old=btn.innerHTML; btn.innerHTML='<span class="spin"></span>';
+  if(!silent) cfgStatus('Descargando…');
+  try{
+    const res = await apiPull();
+    if(res && res.ok && res.data){
+      DATA = normData(res.data); saveCache(); BACKEND_OK=true;
+      if(!silent) toast('Datos actualizados ✅','ok');
+      cfgStatus('Último pull correcto · '+DATA.trades.length+' operaciones','var(--green)');
+      renderAll();
+    } else {
+      BACKEND_OK=false;
+      if(!silent) toast('El backend respondió: '+((res&&res.error)||'sin datos'),'err');
+      cfgStatus('Error: '+((res&&res.error)||'respuesta vacía'),'var(--red)');
+    }
+  }catch(e){
+    if(!silent) toast('No se pudo conectar: '+e.message,'err');
+    cfgStatus('Sin conexión: '+e.message+' (se muestran datos en caché)','var(--red)');
+  }finally{ btn.innerHTML=old; }
+}
+async function doTest(){
+  if(!API_URL){ toast('Introduce la URL primero','err'); return; }
+  cfgStatus('Probando…');
+  try{
+    const res = await apiTest();
+    if(res && res.ok){ BACKEND_OK=true; cfgStatus('✅ Conexión correcta: '+(res.msg||'backend activo'),'var(--green)'); toast('Conexión correcta','ok'); }
+    else { BACKEND_OK=false; cfgStatus('❌ '+((res&&res.error)||'respuesta no válida')+' (¿secret correcto?)','var(--red)'); }
+  }catch(e){ BACKEND_OK=false; cfgStatus('❌ No se pudo conectar: '+e.message,'var(--red)'); }
+}
+
+/* ═══════════════════ INIT ═══════════════════ */
+applyTheme(CUR_THEME);
+switchTab('resumen');
+if(API_URL) doPull(true);
+if('serviceWorker' in navigator){
+  window.addEventListener('load', function(){ navigator.serviceWorker.register('./sw.js').catch(function(e){ console.warn('SW no registrado:', e&&e.message); }); });
+}
+</script>
+</body>
+</html>
